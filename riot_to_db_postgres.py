@@ -41,14 +41,63 @@ def init_database():
 
 
 def get_all_tracked_players():
-    """Get list of all tracked summoners"""
+    """Get list of all tracked summoners, with how many games each has stored"""
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute('SELECT summoner_name, summoner_tag, summoner_region, summoner_level, last_updated FROM summoners ORDER BY summoner_name')
+    cursor.execute('''
+        SELECT s.summoner_name, s.summoner_tag, s.summoner_region, s.summoner_level, s.last_updated,
+               COUNT(m.match_id) AS game_count
+        FROM summoners s
+        LEFT JOIN matches m ON m.puuid = s.puuid
+        GROUP BY s.puuid, s.summoner_name, s.summoner_tag, s.summoner_region, s.summoner_level, s.last_updated
+        ORDER BY s.summoner_name
+    ''')
     players = cursor.fetchall()
     cursor.close()
     conn.close()
     return players
+
+
+def get_unique_match_count():
+    """Distinct matches across all tracked players (shared games counted once)"""
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute('SELECT COUNT(DISTINCT m.match_id) FROM matches m JOIN summoners s ON s.puuid = m.puuid')
+    count = cursor.fetchone()[0]
+    cursor.close()
+    conn.close()
+    return count
+
+
+def print_player_list(players, numbered=True, detailed=False):
+    """Print tracked players with their game counts, plus a total line"""
+    total = sum(p[5] for p in players)
+    name_w = max([len('Name')] + [len(f"{p[0]}#{p[1]}") for p in players]) + 2
+    num_w = len(f"{len(players)}.") + 1 if numbered else 0
+    games_w = max(len('Games'), len(f"{total:,}"))
+
+    def fmt(num, name, region, level, games, updated=''):
+        line = f"{num:<{num_w}}{name:<{name_w}}{region:<8}{level:<7}{games:>{games_w}}"
+        return line + (f"   {updated}" if detailed else '')
+
+    lines = [fmt(f"{i}." if numbered else '', f"{pname}#{ptag}", pregion or '',
+                 '' if plevel is None else str(plevel), f"{games:,}",
+                 pupdated.strftime('%Y-%m-%d %H:%M') if pupdated else 'Never')
+             for i, (pname, ptag, pregion, plevel, pupdated, games) in enumerate(players, 1)]
+    header = fmt('', 'Name', 'Region', 'Level', 'Games', 'Last Updated')
+    total_line = fmt('', 'TOTAL', '', '', f"{total:,}").rstrip()
+
+    unique = get_unique_match_count()
+    if unique != total:
+        total_line += f"   ({unique:,} unique - some games are shared between players)"
+
+    divider = '-' * max(len(l) for l in [header] + lines)
+    print(header)
+    print(divider)
+    for line in lines:
+        print(line)
+    print(divider)
+    print(total_line)
 
 
 def remove_player(name, tag):
@@ -303,16 +352,15 @@ if __name__ == "__main__":
                     continue
                 
                 print("\n--- REFRESH PLAYER ---")
-                print("\nTracked players:")
-                for i, (pname, ptag, pregion, plevel, pupdated) in enumerate(players, 1):
-                    print(f"  {i}. {pname}#{ptag} ({pregion}) - Level {plevel}")
+                print()
+                print_player_list(players, numbered=True)
                 
                 player_choice = input(f"\nSelect player (1-{len(players)}): ").strip()
                 
                 try:
                     idx = int(player_choice) - 1
                     if 0 <= idx < len(players):
-                        pname, ptag, pregion, plevel, pupdated = players[idx]
+                        pname, ptag, pregion, plevel, pupdated, pgames = players[idx]
                         print(f"\nRefreshing: {pname}#{ptag}")
                         print("-"*40)
                         update_summoner_data(pname, ptag, pregion)
@@ -331,7 +379,7 @@ if __name__ == "__main__":
                 
                 print(f"\n--- REFRESHING ALL {len(players)} PLAYERS ---")
                 
-                for pname, ptag, pregion, plevel, pupdated in players:
+                for pname, ptag, pregion, plevel, pupdated, pgames in players:
                     print(f"\n{'='*40}")
                     print(f"Refreshing: {pname}#{ptag}")
                     print("-"*40)
@@ -348,16 +396,15 @@ if __name__ == "__main__":
                     continue
                 
                 print("\n--- REMOVE PLAYER ---")
-                print("\nTracked players:")
-                for i, (pname, ptag, pregion, plevel, pupdated) in enumerate(players, 1):
-                    print(f"  {i}. {pname}#{ptag} ({pregion})")
+                print()
+                print_player_list(players, numbered=True)
                 
                 player_choice = input(f"\nSelect player to remove (1-{len(players)}): ").strip()
                 
                 try:
                     idx = int(player_choice) - 1
                     if 0 <= idx < len(players):
-                        pname, ptag, pregion, plevel, pupdated = players[idx]
+                        pname, ptag, pregion, plevel, pupdated, pgames = players[idx]
                         confirm = input(f"\nAre you sure you want to remove {pname}#{ptag}? (y/n): ").strip().lower()
                         if confirm == 'y':
                             remove_player(pname, ptag)
@@ -376,12 +423,8 @@ if __name__ == "__main__":
                     print("\nNo players tracked yet! Add one first.")
                     continue
                 
-                print("\n--- TRACKED PLAYERS ---")
-                print(f"{'Name':<25} {'Region':<10} {'Level':<10} {'Last Updated'}")
-                print("-"*70)
-                for pname, ptag, pregion, plevel, pupdated in players:
-                    updated_str = pupdated.strftime('%Y-%m-%d %H:%M') if pupdated else 'Never'
-                    print(f"{pname}#{ptag:<20} {pregion:<10} {plevel:<10} {updated_str}")
+                print("\n--- TRACKED PLAYERS ---\n")
+                print_player_list(players, numbered=False, detailed=True)
             
             elif choice == '6':
                 print("\nGoodbye!")
